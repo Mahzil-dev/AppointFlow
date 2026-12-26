@@ -1,0 +1,195 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  PROVIDER
+  ADMIN
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+model User {
+  id               String    @id @default(uuid())
+  email            String    @unique
+  passwordHash     String    @map("password_hash")
+  name             String
+  avatarUrl        String?   @map("avatar_url")
+  role             Role      @default(CUSTOMER)
+  timezone         String    @default("UTC")
+  resetToken       String?   @map("reset_token")
+  resetTokenExpiry DateTime? @map("reset_token_expiry")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  providerProfile  ProviderProfile?
+  bookings         Booking[]         @relation("CustomerBookings")
+  slotHolds        SlotHold[]
+  auditLogs        BookingAuditLog[]
+
+  @@map("users")
+}
+
+model ProviderProfile {
+  id                      String   @id @default(uuid())
+  userId                  String   @unique @map("user_id")
+  businessName            String   @map("business_name")
+  category                String
+  bio                     String   @default("")
+  location                String   @default("")
+  photoUrl                String?  @map("photo_url")
+  isApproved              Boolean  @default(false) @map("is_approved")
+  minNoticeHours          Int      @default(2) @map("min_notice_hours")
+  maxAdvanceDays          Int      @default(60) @map("max_advance_days")
+  cancellationCutoffHours Int      @default(24) @map("cancellation_cutoff_hours")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  user                   User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  services               Service[]
+  availabilityRules      AvailabilityRule[]
+  availabilityExceptions AvailabilityException[]
+  bookings               Booking[]
+  slotHolds              SlotHold[]
+
+  @@index([isApproved, category])
+  @@map("provider_profiles")
+}
+
+model Service {
+  id              String   @id @default(uuid())
+  providerId      String   @map("provider_id")
+  name            String
+  description     String   @default("")
+  durationMinutes Int      @map("duration_minutes")
+  bufferMinutes   Int      @default(0) @map("buffer_minutes")
+  price           Float
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  provider  ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  bookings  Booking[]
+  slotHolds SlotHold[]
+
+  @@index([providerId, isActive])
+  @@map("services")
+}
+
+model AvailabilityRule {
+  id         String  @id @default(uuid())
+  providerId String  @map("provider_id")
+  dayOfWeek  Int     @map("day_of_week") // 0 = Sunday .. 6 = Saturday
+  startTime  String  @map("start_time") // HH:mm in provider timezone
+  endTime    String  @map("end_time") // HH:mm in provider timezone
+  isBreak    Boolean @default(false) @map("is_break")
+
+  provider ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, dayOfWeek])
+  @@map("availability_rules")
+}
+
+model AvailabilityException {
+  id          String  @id @default(uuid())
+  providerId  String  @map("provider_id")
+  date        String  // YYYY-MM-DD in provider timezone
+  isAvailable Boolean @default(false) @map("is_available")
+  startTime   String? @map("start_time") // HH:mm if custom hours
+  endTime     String? @map("end_time") // HH:mm if custom hours
+  reason      String?
+
+  provider ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, date])
+  @@map("availability_exceptions")
+}
+
+model SlotHold {
+  id            String   @id @default(uuid())
+  providerId    String   @map("provider_id")
+  serviceId     String   @map("service_id")
+  customerId    String   @map("customer_id")
+  startTime     DateTime @map("start_time")
+  endTime       DateTime @map("end_time")
+  bufferEndTime DateTime @map("buffer_end_time")
+  expiresAt     DateTime @map("expires_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  provider ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  service  Service         @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  customer User            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, startTime, bufferEndTime])
+  @@index([expiresAt])
+  @@map("slot_holds")
+}
+
+model Booking {
+  id                    String        @id @default(uuid())
+  providerId            String        @map("provider_id")
+  serviceId             String        @map("service_id")
+  customerId            String        @map("customer_id")
+  startTime             DateTime      @map("start_time")
+  endTime               DateTime      @map("end_time")
+  bufferEndTime         DateTime      @map("buffer_end_time")
+  status                BookingStatus @default(PENDING)
+  notes                 String?
+  totalPrice            Float         @map("total_price")
+  depositPaid           Boolean       @default(false) @map("deposit_paid")
+  stripePaymentIntentId String?       @unique @map("stripe_payment_intent_id")
+  reminder24hSent       Boolean       @default(false) @map("reminder_24h_sent")
+  reminder1hSent        Boolean       @default(false) @map("reminder_1h_sent")
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+
+  provider  ProviderProfile   @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  service   Service           @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  customer  User              @relation("CustomerBookings", fields: [customerId], references: [id], onDelete: Cascade)
+  auditLogs BookingAuditLog[]
+
+  @@index([providerId, startTime, bufferEndTime])
+  @@index([customerId, startTime])
+  @@index([status, startTime])
+  @@map("bookings")
+}
+
+model BookingAuditLog {
+  id        String         @id @default(uuid())
+  bookingId String         @map("booking_id")
+  fromState BookingStatus? @map("from_state")
+  toState   BookingStatus  @map("to_state")
+  actorId   String         @map("actor_id")
+  actorRole Role           @map("actor_role")
+  reason    String?
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  actor   User    @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_audit_logs")
+}
+
+model NotificationLog {
+  id             String   @id @default(uuid())
+  bookingId      String   @map("booking_id")
+  type           String   // CONFIRMATION, CANCELLATION, RESCHEDULE, REMINDER_24H, REMINDER_1H
+  recipientEmail String   @map("recipient_email")
+  sentAt         DateTime @default(now()) @map("sent_at")
+
+  @@unique([bookingId, type])
+  @@map("notification_logs")
+}
